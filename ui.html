@@ -59,7 +59,7 @@ const WORDS = {
   tools: ['الأدوات', 'Tools'], folder: ['المجلد', 'Folder'], noTools: ['مفيش أدوات في مجلد tools', 'No tools yet'], running: ['شغال دلوقتي', 'Running'], done: ['خلص ✅', 'Done ✅'], failed: ['حصلت مشكلة، بص في السجل تحت ❌', 'Failed, check the log below ❌'], sec: ['ثانية', 's'], open: ['▶ معاينة', '▶ Preview'], close: ['قفل المعاينة', 'Close preview'],
   get: ['نزله من هنا', 'Download'], none: ['مش موجود', 'not found'], project: ['ملفات المشروع كاملة', 'Project files complete'],
   broken: ['ملف بينادي حاجة مش موجودة:', 'Missing import:'], modules: ['ملفات Node', 'Node packages'],
-  whisper: ['مكتبة التوقيت', 'Timing library'], install: ['نزلها', 'Install'], name: ['الاسم', 'Name'], audio: ['الصوت', 'Audio'],
+  whisper: ['مكتبة التوقيت', 'Timing library'], model: ['موديل الصوت (500 ميجا)', 'Speech model (500 MB)'], install: ['نزلها', 'Install'], name: ['الاسم', 'Name'], audio: ['الصوت', 'Audio'],
   timing: ['التوقيت', 'Timing'], design: ['التصميم', 'Design'], video: ['المقطع', 'Video'], redo: ['إعادة', 'Redo'],
   set: ['ظبط', 'Sync'], render: ['⚠ استخراج المقطع', '⚠ Render'], missing: ['ناقص', 'Missing'], shape: ['الشكل', 'Shape'],
   tall: ['طولي', 'Vertical'], wide: ['عرضي', 'Landscape'], size: ['الحجم', 'Size'], play: ['شغل', 'Play'],
@@ -123,6 +123,7 @@ function draw() {
     ...data.broken.map((b) => el('div', `❌ ${t('broken')} ${b}`, {className: 'row'})),
     step(data.modules_ok, t('modules'), 'npm install', () => api().npm_install(), !data.node_ok),
     step(data.whisper_ok, t('whisper'), t('install'), () => api().pip_install()),
+    step(data.model_ok, t('model'), t('install'), () => api().model_download()),
   );
 
   const ready = data.node_ok && data.modules_ok && !data.broken.length && !busy;
@@ -133,7 +134,7 @@ function draw() {
     if (l.designs.includes(picked[l.name])) select.value = picked[l.name];
     select.onchange = () => { picked[l.name] = select.value; };
     const timing = el('span', l.timing ? '✅ ' : '❌ ');
-    timing.append(button(t(l.timing ? 'redo' : 'set'), () => api().timing(l.name), !l.audio || !data.whisper_ok || !!busy));
+    timing.append(button(t(l.timing ? 'redo' : 'set'), () => api().timing(l.name), !l.audio || !data.whisper_ok || !data.model_ok || !!busy));
     return [l.name, l.audio ? '✅' : '❌', timing, l.designs.length ? select : el('span', `❌ ${t('missing')} ${l.missing}`),
       Object.assign(button(t('render'), () => api().render(l.name, select.value), !ready || !l.timing || !l.designs.length), {className: 'danger'})];
   }), t('noScripts'));
@@ -157,7 +158,7 @@ async function refresh(force = true) {
 }
 
 function percent(log) {
-  const found = [...log.matchAll(/(\d+)%|(\d+)\/(\d+)/g)].pop();
+  const found = [...log.matchAll(/(\d+(?:\.\d+)?)%|(\d+)\/(\d+)/g)].pop();
   if (!found) return null;
   return found[1] ? Number(found[1]) : Math.min(100, (found[2] / found[3]) * 100);
 }
@@ -166,10 +167,10 @@ function progress(p) {
   $('progress').hidden = !p.runs;
   if (!p.runs) return;
   const bar = $('bar');
-  const value = p.busy ? percent(p.log) : 100;
+  const value = p.busy ? (p.percent ?? percent(p.log)) : 100;
   // من غير value الشريط بيتحرك لوحده (مش معروف فاضل قد إيه)
   if (value === null) bar.removeAttribute('value'); else bar.value = value;
-  $('label').textContent = p.busy ? `${t('running')}: ${p.busy} (${p.seconds} ${t('sec')})` : t(p.ok ? 'done' : 'failed');
+  $('label').textContent = p.busy ? `${t('running')}: ${p.busy} (${p.seconds} ${t('sec')})` + (p.percent === null ? '' : ` — ${p.percent.toFixed(1)}% — \u2066${p.detail}\u2069`) : t(p.ok ? 'done' : 'failed');
 }
 
 async function tick() {

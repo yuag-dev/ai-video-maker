@@ -88,7 +88,7 @@ def main():
     jobs = jobs_for(lecture, data)
 
     from faster_whisper import WhisperModel
-    model = WhisperModel("small", device="cpu", compute_type="int8")
+    model = WhisperModel(str(HERE / "model") if (HERE / "model/model.bin").is_file() else "small", device="cpu", compute_type="int8")
     result = []
     for audio, items in jobs:
         segments, info = model.transcribe(str(audio), language=data.get("lang", "ar"), word_timestamps=True)

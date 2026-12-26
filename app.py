@@ -9,6 +9,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from importlib.util import find_spec
 from pathlib import Path
@@ -44,6 +46,52 @@ def has_whisper():
                               creationflags=NO_WINDOW).returncode == 0
     except OSError:
         return False
+
+
+MODEL_URL = "https://huggingface.co/Systran/faster-whisper-small/resolve/main/"
+MODEL_FILES = ("config.json", "tokenizer.json", "vocabulary.txt", "model.bin")  # الكبير في الآخر
+
+
+def has_model():
+    if all((HERE / "model" / f).is_file() for f in MODEL_FILES):
+        return True
+    # لو اتنزل قبل كده في كاش Hugging Face
+    cache = Path.home() / ".cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots"
+    return any(all((s / f).is_file() for f in MODEL_FILES) for s in cache.glob("*"))
+
+
+def fetch(url, target, progress):
+    """تنزيل بيكمل من مكان ما وقف، وبيبلغ بالبايتات."""
+    part = target.with_name(target.name + ".part")
+    done = part.stat().st_size if part.exists() else 0
+    request = urllib.request.Request(url, headers={"Range": f"bytes={done}-"} if done else {})
+    try:
+        response = urllib.request.urlopen(request, timeout=60)
+    except urllib.error.HTTPError as error:
+        if error.code != 416:
+            raise
+        part.unlink()
+        return fetch(url, target, progress)
+    with response:
+        if response.status != 206:
+            done = 0
+        total = done + int(response.headers.get("Content-Length", 0))
+        with open(part, "ab" if done else "wb") as file:
+            while chunk := response.read(256 * 1024):
+                file.write(chunk)
+                done += len(chunk)
+                progress(done, total)
+    if total and done < total:
+        raise OSError("connection lost")
+    part.replace(target)
+
+
+def pip_has_raw_progress():
+    """--progress-bar raw موجود من pip 24.1"""
+    out = subprocess.run([PYTHON, "-m", "pip", "--version"], capture_output=True, text=True,
+                         env=clean_env(), creationflags=NO_WINDOW).stdout
+    found = re.match(r"pip (\d+)\.(\d+)", out)
+    return bool(found) and (int(found[1]), int(found[2])) >= (24, 1)
 
 
 def bootstrap():
@@ -176,6 +224,7 @@ class Api:
         self._log, self._busy, self._job, self._studio = [], None, None, None
         self._lang = "ar"
         self._runs, self._result, self._start = 0, None, 0
+        self._percent, self._detail = None, ""
 
     def set_lang(self, lang):
         self._lang = "en" if lang == "en" else "ar"
@@ -196,6 +245,7 @@ class Api:
             "node_ok": bool(node) and int(node.lstrip("v").split(".")[0]) >= 18 and bool(shutil.which("npm")),
             "modules_ok": all((HERE / f"node_modules/{m}/package.json").exists() for m in ("remotion", "@remotion/cli")),
             "whisper_ok": has_whisper(),
+            "model_ok": has_model(),
             "broken": broken(),
             "designs": files("designs"), "tools": files("tools"),
             "lectures": lectures(),
@@ -203,46 +253,82 @@ class Api:
         }
 
     def poll(self):
-        return {"busy": self._busy, "runs": self._runs, "ok": self._result,
-                "seconds": int(time.time() - self._start),"log": "".join(self._log[-200:]),
+        return {"percent": self._percent, "detail": self._detail, "busy": self._t(*self._busy) if self._busy else None, "runs": self._runs, "ok": self._result,
+                "seconds": int(time.time() - self._start),"log": "".join(self._t(*line) if isinstance(line, tuple) else line for line in self._log[-200:]),
                 "studio": bool(self._studio) and self._studio.poll() is None}
 
-    def _run(self, title, cmd):
+    def _progress(self, done, total):
+        self._percent = done * 100 / total if total else None
+        self._detail = f"{done / 1e6:.1f} / {total / 1e6:.1f} MB"
+
+    def _task(self, title, job):
         if self._busy:
             return
-        self._busy, self._log = title, [f"{title}...\n"]
+        self._busy, self._log = title, [(f"{title[0]}...\n", f"{title[1]}...\n")]
         self._runs += 1
         self._result, self._start = None, time.time()
+        self._percent, self._detail = None, ""
 
         def work():
             try:
-                self._job = spawn(cmd)
-                output = self._job.stdout
-                reader = threading.Thread(target=lambda: self._log.extend(iter(output.readline, "")), daemon=True)
-                reader.start()
-                ok = self._job.wait() == 0
-                reader.join(timeout=2)
-                self._log.append(self._t("\nتمام ✔\n", "\nDone ✔\n") if ok else self._t("\nحصلت مشكلة ✘ اقرا الرسايل اللي فوق\n", "\nFailed ✘ see the messages above\n"))
+                ok = job()
+                self._log.append(("\nتمام ✔\n", "\nDone ✔\n") if ok else ("\nحصلت مشكلة ✘ اقرا الرسايل اللي فوق\n", "\nFailed ✘ see the messages above\n"))
             except Exception as error:
+                ok = False
                 self._log.append(f"\n{error}\n")
-            else:
-                self._result = ok
-            self._busy = None
+            self._result, self._busy = ok, None
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _run(self, title, cmd):
+        def job():
+            self._job = spawn(cmd)
+            output = self._job.stdout
+
+            def read():
+                for line in iter(output.readline, ""):
+                    found = re.match(r"Progress (\d+) of (\d+)", line)
+                    if found:
+                        self._progress(int(found[1]), int(found[2]))
+                    else:
+                        self._log.append(line)
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            ok = self._job.wait() == 0
+            reader.join(timeout=2)
+            return ok
+
+        self._task(title, job)
+
+    def model_download(self):
+        def job():
+            folder = HERE / "model"
+            folder.mkdir(exist_ok=True)
+            for name in MODEL_FILES:
+                if (folder / name).is_file():
+                    continue
+                self._log.append(f"{name}\n")
+                fetch(MODEL_URL + name, folder / name, self._progress)
+            return True
+
+        self._task(("تنزيل موديل الصوت (حوالي 500 ميجا)", "Downloading speech model (about 500 MB)"), job)
 
     def download(self, name):
         webbrowser.open(LINKS[name])
 
     def npm_install(self):
-        self._run(self._t("تنزيل ملفات Node", "Installing Node packages"), [shutil.which("npm"), "install"])
+        self._run(("تنزيل ملفات Node", "Installing Node packages"), [shutil.which("npm"), "install"])
 
     def pip_install(self):
-        self._run(self._t("تنزيل مكتبات بايثون", "Installing Python packages"), [PYTHON, "-m", "pip", "install", "-r", "requirements.txt"])
+        cmd = [PYTHON, "-m", "pip", "install", "-r", "requirements.txt"]
+        if pip_has_raw_progress():
+            cmd += ["--progress-bar", "raw"]
+        self._run(("تنزيل مكتبات بايثون", "Installing Python packages"), cmd)
 
     def timing(self, name):
         if any(l["name"] == name for l in lectures()):
-            self._run(self._t("ظبط توقيت ", "Timing ") + name, [PYTHON, "timing.py", name])
+            self._run((f"ظبط توقيت {name}", f"Timing {name}"), [PYTHON, "timing.py", name])
 
     def render(self, name, design):
         if not any(l["name"] == name and design in l["designs"] for l in lectures()):
@@ -250,7 +336,7 @@ class Api:
         title = name if design == "classic" else f"{name}-{design}"
         comp = re.sub(r"[^a-zA-Z0-9-]", lambda c: f"-{ord(c[0]):x}-", title)  # نفس safeId في index.jsx
         (HERE / "out").mkdir(exist_ok=True)
-        self._run(self._t("استخراج المقطع ", "Rendering ") + title, [shutil.which("npm"), "run", "render", "--", comp, f"out/{title}.mp4"])
+        self._run((f"استخراج المقطع {title}", f"Rendering {title}"), [shutil.which("npm"), "run", "render", "--", comp, f"out/{title}.mp4"])
 
     def studio(self):
         if self._studio and self._studio.poll() is None:
@@ -283,6 +369,6 @@ class Api:
 if __name__ == "__main__":
     move_timing()
     api = Api()
-    window = webview.create_window("AI Video Maker", url=str(HERE / "ui.html"), js_api=api, width=1100, height=800)
+    window = webview.create_window("AI Video Maker", url=str(Path(getattr(sys, "_MEIPASS", HERE)) / "ui.html"), js_api=api, width=1100, height=800)
     window.events.closed += api._close
     webview.start(private_mode=False)

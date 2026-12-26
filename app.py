@@ -290,6 +290,8 @@ class Api:
                     found = re.match(r"Progress (\d+) of (\d+)", line)
                     if found:
                         self._progress(int(found[1]), int(found[2]))
+                    elif line.startswith("[") and str(self._log[-1]).startswith("["):
+                        self._log[-1] = line  # يحدّث سطر الشريط مكانه
                     else:
                         self._log.append(line)
 

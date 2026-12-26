@@ -96,8 +96,8 @@ def main():
         for segment in segments:
             words += segment.words
             done = min(1, segment.end / info.duration)
-            bar = "#" * int(done * 40)
-            print(f"\r[{bar:<40}] {done:4.0%}", end="", flush=True)
+            bar = "█" * int(done * 40)
+            print(f"\r[{bar:░<40}] {done:4.0%}", end="", flush=True)
         print()
         starts = align([st["narration"] for _, _, st in items], words, info.duration, audio.name)
         result.append({"file": audio.name, "duration": info.duration, "starts": starts,

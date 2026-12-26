@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<meta charset="utf-8">
+<style>
+  /* split-complementary: بنفسجي أساسي، ومعاه كهرماني وأخضر مصفر */
+  :root { --ink:#241f47; --main:#5b4bc4; --amber:#ffb627; --lime:#8fbf3f; --line:#e6e2f7; --soft:#f4f2fd; }
+  body { margin:0; font-family:system-ui,sans-serif; color:var(--ink); background:var(--soft); }
+  header { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:22px 28px 56px; background:var(--main); color:#fff; border-radius:0 0 50% 50% / 0 0 44px 44px; }
+  h1 { margin:0; font-size:28px; }
+  .chip { background:#fff; color:var(--ink); border-radius:30px; padding:7px 16px; display:flex; gap:8px; align-items:center; }
+  #refresh { margin-inline-start:auto; font-size:22px; }
+  main { padding:0 24px 30px; }
+  h2 { font-size:21px; margin:30px 8px 12px; border-inline-start:8px solid var(--amber); border-radius:4px; padding-inline-start:12px; }
+  button, select { font:inherit; padding:8px 20px; border-radius:30px; border:2px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; }
+  button.go { background:var(--main); color:#fff; border-color:var(--main); }
+  button.danger { background:#d32f2f; color:#fff; border-color:#d32f2f; font-weight:bold; }
+  #studio { background:var(--amber); border-color:var(--amber); font-size:22px; font-weight:bold; padding:14px 52px; }
+  button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  table { width:100%; border-collapse:separate; border-spacing:0; background:#fff; border-radius:22px; overflow:hidden; box-shadow:0 6px 20px #5b4bc41a; }
+  th, td { text-align:start; padding:11px 18px; border-bottom:1px solid var(--line); }
+  th { background:#e9e5fb; }
+  tr:last-child td { border-bottom:0; }
+  caption { padding:16px; }
+  #progress { position:sticky; top:8px; z-index:2; margin:0 24px; background:#fff; padding:14px 20px; border-radius:22px; box-shadow:0 6px 20px #5b4bc433; }
+  #progress progress { width:100%; height:14px; accent-color:var(--lime); }
+  pre { direction:ltr; text-align:left; background:#fff; border-radius:22px; padding:16px; max-height:190px; overflow:auto; white-space:pre-wrap; }
+</style>
+<header>
+  <h1 data-t="title"></h1>
+  <span class="chip" id="python"></span>
+  <span class="chip" id="node"></span>
+  <button id="lang" onclick="toggleLang()"></button>
+  <button id="refresh" onclick="refresh()">⟳</button>
+</header>
+<div id="progress" hidden><div id="label"></div><progress id="bar" max="100"></progress></div>
+<main>
+  <div id="logbox" hidden><h2 id="status"></h2><pre id="log"></pre></div>
+  <h2 data-t="setup"></h2>
+  <div id="setup"></div>
+  <h2 data-t="scripts"></h2>
+  <div class="row"><button id="studio" onclick="api().studio()"></button></div>
+  <table id="lectures"></table>
+  <h2 data-t="designs"></h2>
+  <table id="designs"></table>
+  <h2 data-t="tools"></h2>
+  <table id="tools"></table>
+  <h2 data-t="videos"></h2>
+  <table id="videos"></table>
+</main>
+<script>
+const api = () => window.pywebview.api;
+const $ = (id) => document.getElementById(id);
+let data, busy = null, seen = '', rounds = 0, lang = 'ar';
+try { lang = localStorage.getItem('lang') || 'ar'; } catch {}
+const WORDS = {
+  title: ['صانع المقاطع', 'AI Video Maker'], setup: ['تجهيز المشروع', 'Setup'], scripts: ['النصوص', 'Scripts'],
+  designs: ['التصاميم', 'Designs'], videos: ['المقاطع الجاهزة (مجلد out)', 'Videos (out folder)'], log: ['سجل التشغيل', 'Log'],
+  tools: ['الأدوات', 'Tools'], folder: ['المجلد', 'Folder'], noTools: ['مفيش أدوات في مجلد tools', 'No tools yet'], running: ['شغال دلوقتي', 'Running'], done: ['خلص ✅', 'Done ✅'], failed: ['حصلت مشكلة، بص في السجل تحت ❌', 'Failed, check the log below ❌'], sec: ['ثانية', 's'], open: ['▶ معاينة', '▶ Preview'], close: ['قفل المعاينة', 'Close preview'],
+  get: ['نزله من هنا', 'Download'], none: ['مش موجود', 'not found'], project: ['ملفات المشروع كاملة', 'Project files complete'],
+  broken: ['ملف بينادي حاجة مش موجودة:', 'Missing import:'], modules: ['ملفات Node', 'Node packages'],
+  whisper: ['مكتبة التوقيت', 'Timing library'], install: ['نزلها', 'Install'], name: ['الاسم', 'Name'], audio: ['الصوت', 'Audio'],
+  timing: ['التوقيت', 'Timing'], design: ['التصميم', 'Design'], video: ['المقطع', 'Video'], redo: ['إعادة', 'Redo'],
+  set: ['ظبط', 'Sync'], render: ['⚠ استخراج المقطع', '⚠ Render'], missing: ['ناقص', 'Missing'], shape: ['الشكل', 'Shape'],
+  tall: ['طولي', 'Vertical'], wide: ['عرضي', 'Landscape'], size: ['الحجم', 'Size'], play: ['شغل', 'Play'],
+  noScripts: ['حط ملف json في مجلد json ودوس تحديث', 'Put a .json file in the json folder, then refresh'],
+  noDesigns: ['مفيش تصاميم في مجلد designs', 'No designs in the designs folder'], noVideos: ['لسه مفيش مقاطع', 'No videos yet'],
+};
+const t = (key) => WORDS[key][lang === 'en' ? 1 : 0];
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
+  document.querySelectorAll('[data-t]').forEach((n) => { n.textContent = t(n.dataset.t); });
+  $('lang').textContent = lang === 'en' ? 'عربي' : 'English';
+  $('studio').textContent = t('open');
+  $('status').textContent = t('log');
+}
+
+async function toggleLang() {
+  lang = lang === 'en' ? 'ar' : 'en';
+  try { localStorage.setItem('lang', lang); } catch {}
+  await api().set_lang(lang);
+  applyLang();
+  draw();
+}
+
+function el(tag, text, props = {}) {
+  const node = Object.assign(document.createElement(tag), props);
+  if (text !== null) node.textContent = text;
+  return node;
+}
+const button = (text, onclick, disabled = false) => el('button', text, {className: 'go', onclick, disabled});
+
+function table(id, head, rows, empty) {
+  const t = $(id);
+  t.replaceChildren();
+  if (!rows.length) return t.append(el('caption', empty));
+  const top = t.insertRow();
+  head.forEach((h) => top.append(el('th', h)));
+  rows.forEach((cells) => {
+    const tr = t.insertRow();
+    cells.forEach((c) => tr.insertCell().append(c));
+  });
+}
+
+function chip(id, label, ok, version) {
+  $(id).replaceChildren(el('span', `${ok ? '✅' : '❌'} ${label} ${version || t('none')}`));
+  if (!ok) $(id).append(button(t('get'), () => api().download(id)));
+}
+
+function draw() {
+  chip('python', 'Python', data.python_ok, data.python);
+  chip('node', 'Node.js', data.node_ok, data.node);
+
+  const step = (ok, label, action, run, blocked) => {
+    const row = el('div', null, {className: 'row'});
+    row.append(el('span', `${ok ? '✅' : '❌'} ${label}`));
+    if (!ok) row.append(button(action, run, blocked || !!busy));
+    return row;
+  };
+  $('setup').replaceChildren(
+    ...data.broken.map((b) => el('div', `❌ ${t('broken')} ${b}`, {className: 'row'})),
+    step(data.modules_ok, t('modules'), 'npm install', () => api().npm_install(), !data.node_ok),
+    step(data.whisper_ok, t('whisper'), t('install'), () => api().pip_install()),
+  );
+
+  const ready = data.node_ok && data.modules_ok && !data.broken.length && !busy;
+  $('studio').disabled = !(data.node_ok && data.modules_ok && !data.broken.length);
+  table('lectures', ['name', 'audio', 'timing', 'design', 'video'].map(t), data.lectures.map((l) => {
+    const select = el('select', null);
+    l.designs.forEach((d) => select.append(el('option', d)));
+    if (l.designs.includes(picked[l.name])) select.value = picked[l.name];
+    select.onchange = () => { picked[l.name] = select.value; };
+    const timing = el('span', l.timing ? '✅ ' : '❌ ');
+    timing.append(button(t(l.timing ? 'redo' : 'set'), () => api().timing(l.name), !l.audio || !data.whisper_ok || !!busy));
+    return [l.name, l.audio ? '✅' : '❌', timing, l.designs.length ? select : el('span', `❌ ${t('missing')} ${l.missing}`),
+      Object.assign(button(t('render'), () => api().render(l.name, select.value), !ready || !l.timing || !l.designs.length), {className: 'danger'})];
+  }), t('noScripts'));
+
+  table('designs', [t('name'), t('folder'), t('shape')], data.designs.map((d) => [d.name, d.folder, t(d.tall ? 'tall' : 'wide')]), t('noDesigns'));
+  table('tools', [t('name'), t('folder')], data.tools.map((d) => [d.name, d.folder]), t('noTools'));
+  table('videos', [t('video'), t('size'), ''], data.videos.map((v) => [v.name, v.size, button(t('play'), () => api().open_video(v.name))]),
+    t('noVideos'));
+}
+
+let shown = '';
+const picked = {};
+
+async function refresh(force = true) {
+  const next = await api().state();
+  const text = JSON.stringify(next);
+  if (!force && (text === shown || document.activeElement?.tagName === 'SELECT')) return;
+  shown = text;
+  data = next;
+  draw();
+}
+
+function percent(log) {
+  const found = [...log.matchAll(/(\d+)%|(\d+)\/(\d+)/g)].pop();
+  if (!found) return null;
+  return found[1] ? Number(found[1]) : Math.min(100, (found[2] / found[3]) * 100);
+}
+
+function progress(p) {
+  $('progress').hidden = !p.runs;
+  if (!p.runs) return;
+  const bar = $('bar');
+  const value = p.busy ? percent(p.log) : 100;
+  // من غير value الشريط بيتحرك لوحده (مش معروف فاضل قد إيه)
+  if (value === null) bar.removeAttribute('value'); else bar.value = value;
+  $('label').textContent = p.busy ? `${t('running')}: ${p.busy} (${p.seconds} ${t('sec')})` : t(p.ok ? 'done' : 'failed');
+}
+
+async function tick() {
+  try {
+    const p = await api().poll();
+    busy = p.busy;
+    const log = $('log');
+    log.textContent = p.log;
+    if (p.busy) log.scrollTop = log.scrollHeight;
+    progress(p);
+    $('logbox').hidden = !p.runs;
+    $('studio').textContent = t(p.studio ? 'close' : 'open');
+    $('status').textContent = t('log');
+    const now = `${p.runs} ${p.busy}`;
+    if (now !== seen) {
+      await refresh();
+      seen = now;
+    } else if (++rounds % 3 === 0) {
+      await refresh(false);  // كل ثانيتين تقريباً: يشوف لو فيه ملفات اتضافت أو اتمسحت
+    }
+  } finally {
+    setTimeout(tick, 700);  // يفضل شغال حتى لو لفة فشلت
+  }
+}
+
+window.addEventListener('pywebviewready', async () => { await api().set_lang(lang); data = await api().state(); applyLang(); draw(); tick(); });
+</script>
+</html>

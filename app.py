@@ -16,6 +16,8 @@ from pathlib import Path
 FROZEN = getattr(sys, "frozen", False)  # شغال كبرنامج مستقل (PyInstaller)
 HERE = Path(sys.executable if FROZEN else __file__).resolve().parent
 WIN = os.name == "nt"
+# يمنع ويندوز من فتح شباك cmd لكل أمر (وعلى لينكس مالوش تأثير)
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if WIN else 0
 
 
 def clean_env():
@@ -38,7 +40,8 @@ def has_whisper():
         return find_spec("faster_whisper") is not None
     check = "import importlib.util as u, sys; sys.exit(u.find_spec('faster_whisper') is None)"
     try:
-        return subprocess.run([PYTHON, "-c", check], env=clean_env(), capture_output=True).returncode == 0
+        return subprocess.run([PYTHON, "-c", check], env=clean_env(), capture_output=True,
+                              creationflags=NO_WINDOW).returncode == 0
     except OSError:
         return False
 
@@ -68,14 +71,14 @@ if WIN:  # عشان الريفرش يشوف Node اللي لسه متسطب
 def spawn(cmd):
     env = {**clean_env(), "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
     return subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", start_new_session=not WIN)
+                            text=True, encoding="utf-8", errors="replace", start_new_session=not WIN, creationflags=NO_WINDOW)
 
 
 def kill(proc):
     if not proc or proc.poll() is not None:
         return
     if WIN:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=NO_WINDOW)
     else:
         os.killpg(proc.pid, signal.SIGTERM)
 
@@ -84,7 +87,8 @@ def node_version():
     node = shutil.which("node")
     if not node:
         return None
-    return subprocess.run([node, "-v"], capture_output=True, text=True, env=clean_env()).stdout.strip() or None
+    return subprocess.run([node, "-v"], capture_output=True, text=True, env=clean_env(),
+                          creationflags=NO_WINDOW).stdout.strip() or None
 
 
 def move_timing():

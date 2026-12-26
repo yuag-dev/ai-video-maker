@@ -29,16 +29,18 @@ def clean_env():
     return env
 
 
-# البرنامج المستقل مفيهوش بايثون لمكتبة الصوت، فزرار التنزيل بيجهزها في .venv-tools
-TOOLS_ENV = HERE / ".venv-tools"
-TOOLS_PYTHON = TOOLS_ENV / ("Scripts/python.exe" if WIN else "bin/python")
+# البرنامج المستقل بيستخدم بايثون العادي اللي على الجهاز لمكتبة الصوت
+PYTHON = (shutil.which("python" if WIN else "python3") or "python3") if FROZEN else sys.executable
 
-if FROZEN and sys.argv[1:] == ["--install"]:
-    uv = str(Path(sys._MEIPASS) / ("uv.exe" if WIN else "uv"))  # uv متحط جوه البرنامج
-    env = clean_env()
-    code = subprocess.call([uv, "venv", "--allow-existing", "--python", "3.12", str(TOOLS_ENV)], env=env)
-    code = code or subprocess.call([uv, "pip", "install", "--python", str(TOOLS_PYTHON), "-r", str(HERE / "requirements.txt")], env=env)
-    sys.exit(code)
+
+def has_whisper():
+    if not FROZEN:
+        return find_spec("faster_whisper") is not None
+    check = "import importlib.util as u, sys; sys.exit(u.find_spec('faster_whisper') is None)"
+    try:
+        return subprocess.run([PYTHON, "-c", check], env=clean_env(), capture_output=True).returncode == 0
+    except OSError:
+        return False
 
 
 def bootstrap():
@@ -189,7 +191,7 @@ class Api:
             "node": node,
             "node_ok": bool(node) and int(node.lstrip("v").split(".")[0]) >= 18 and bool(shutil.which("npm")),
             "modules_ok": all((HERE / f"node_modules/{m}/package.json").exists() for m in ("remotion", "@remotion/cli")),
-            "whisper_ok": any(TOOLS_ENV.glob("**/site-packages/faster_whisper")) if FROZEN else find_spec("faster_whisper") is not None,
+            "whisper_ok": has_whisper(),
             "broken": broken(),
             "designs": files("designs"), "tools": files("tools"),
             "lectures": lectures(),
@@ -232,11 +234,11 @@ class Api:
         self._run(self._t("تنزيل ملفات Node", "Installing Node packages"), [shutil.which("npm"), "install"])
 
     def pip_install(self):
-        self._run(self._t("تنزيل مكتبات بايثون", "Installing Python packages"), [sys.executable, "--install"] if FROZEN else [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+        self._run(self._t("تنزيل مكتبات بايثون", "Installing Python packages"), [PYTHON, "-m", "pip", "install", "-r", "requirements.txt"])
 
     def timing(self, name):
         if any(l["name"] == name for l in lectures()):
-            self._run(self._t("ظبط توقيت ", "Timing ") + name, [str(TOOLS_PYTHON) if FROZEN else sys.executable, "timing.py", name])
+            self._run(self._t("ظبط توقيت ", "Timing ") + name, [PYTHON, "timing.py", name])
 
     def render(self, name, design):
         if not any(l["name"] == name and design in l["designs"] for l in lectures()):
